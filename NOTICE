@@ -1,0 +1,10 @@
+Shaftware
+Copyright 2026 nekonoe41
+
+Original project code and documentation are licensed under Apache-2.0.
+Onigiri PeripheralCore is a separate dependency with its own LICENSE and NOTICE.
+Beckhoff SSC, its examples, vendor tools and device packs remain subject to
+their respective licenses and are not distributed with this project.
+EtherCAT is a registered trademark of Beckhoff Automation GmbH, Germany.
+Product names identify compatible components. No manufacturer endorsement
+or certification is claimed.
