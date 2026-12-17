@@ -1,3 +1,5 @@
+<img align="right" src="docs/icon.svg" width="104" alt="Shaftware">
+
 # Shaftware
 
 **Software that moves hardware.**
