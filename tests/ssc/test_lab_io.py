@@ -21,3 +21,20 @@ class LabIO(unittest.TestCase):
                                     "tests/ssc/test_lab_io.c", "-o", str(exe)],
                                    cwd=ROOT, check=True)
                     subprocess.run([str(exe)], check=True, timeout=5)
+
+    def test_standard_buffer_dma(self):
+        with tempfile.TemporaryDirectory() as temp:
+            exe = Path(temp) / "test_lab_dma"
+            subprocess.run([os.environ.get("CC","cc"), "-std=c11", "-O2", "-Wall", "-Wextra",
+                            "-Werror", "-Ithird_party/PeripheralCore/include", "-Itargets/dspic33ak512mps512",
+                            "tests/ssc/test_lab_dma.c", "-o", str(exe)],cwd=ROOT,check=True)
+            subprocess.run([str(exe)], check=True, timeout=5)
+
+    def test_timer_ownership(self):
+        with tempfile.TemporaryDirectory() as temp:
+            exe = Path(temp) / "test_lab_irq"
+            for rate in (40, 100):
+                subprocess.run([os.environ.get("CC","cc"), "-std=c11", "-O2", "-Wall", "-Wextra",
+                                "-Werror", "-Itargets/dspic33ak512mps512", f"-DSHAFT_KHZ={rate}",
+                                "tests/ssc/test_lab_irq.c", "-o", str(exe)],cwd=ROOT,check=True)
+                subprocess.run([str(exe)], check=True, timeout=5)

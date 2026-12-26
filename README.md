@@ -19,6 +19,18 @@ Keep the inverter and motor disconnected.
 | SPI1 | Mode 0, 2 MHz by default, optional 8 / 12 / 16 / 24 MHz profiles |
 | Validation | Host models and exact-device XC-DSC builds. Board timing, TwinCAT OP and conformance pending |
 
+## 100 kHz dual-axis current loop
+
+The [offline timer experiment](docs/AK512_TIMER_100K_JA.md) runs both virtual
+axes on a 10 µs grid, with 10 kHz speed and 4 kHz position updates. The
+100 kHz Sync0 build at O3 used **1,732 of 1,920 modeled CPU cycles** in the
+extended stress test. The model includes SPI DMA contention and foreground
+interrupt masking. Board timing and EtherCAT throughput remain unmeasured.
+
+The default application above still steps on an accepted SM2 update.
+The timer experiment uses synthetic IDs, separate build directories and
+external, locally supplied dependencies. **Never flash its output.**
+
 ## Start without a board or SSC
 
 Use Python 3.10+, Git and a C11 compiler on Linux.

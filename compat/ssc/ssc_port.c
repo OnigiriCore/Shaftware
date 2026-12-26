@@ -42,6 +42,9 @@ static jmp_buf g_abort;
 static void fail(mcu_hal_status_t error)
 {
     if (g_error == MCU_HAL_OK) g_error = error;
+#ifdef SHAFT_MULTIRATE
+    if (g_running) lab_axes_idle();
+#endif
     g_running = false;
     bInitFinished = FALSE;
     if (g_esc != NULL) {
@@ -256,6 +259,10 @@ mcu_hal_status_t mcu_hal_ssc_service(void)
     g_guard_active = true;
     if (mcu_hal_deadline_start(&g_deadline, g_operation_timeout) != MCU_HAL_OK ||
         mcu_hal_time_now(&now) != MCU_HAL_OK) fail(MCU_HAL_ESTATE);
+#ifdef SHAFT_MULTIRATE
+    extern void lab_schedule(uint32_t, uint32_t);
+    lab_schedule(now, g_ticks_per_ms);
+#endif
     elapsed = mcu_hal_elapsed(now, g_accounted_ticks);
     if (elapsed > 100u * g_ticks_per_ms) fail(MCU_HAL_ETIMEOUT);
     /* These iterations account for real elapsed milliseconds, not loop time. */

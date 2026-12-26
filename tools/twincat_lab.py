@@ -165,15 +165,12 @@ def sii(ids, cfg, size, sync):
     return bytes(data).ljust(size, b"\xff")
 
 
-def check_hex(data, spi_mhz=None, spi_address=None):
-    # XC-DSC 4 uses extended linear addresses, byte offsets and little-endian
-    # scalars. Resolve the actual linked constant, even across HEX records.
+def hex_window(data, address, width):
+    """Validate XC-DSC HEX and extract one contiguous byte range across records."""
+    require(type(address) is int and 0 <= address <= (1<<32)-width and
+            0 <= width <= 1024, "invalid HEX window")
     tag = {}
     upper = 0
-    if spi_mhz is not None:
-        require(type(spi_mhz) is int and spi_mhz in SPI_MHZ and
-                type(spi_address) is int and 0 <= spi_address <= 0xfffffffc,
-                "invalid SPI clock metadata")
     records = data.decode("ascii").splitlines()
     require(records and records[-1].lower() == ":00000001ff", "missing HEX EOF")
     total = 0
@@ -189,14 +186,21 @@ def check_hex(data, spi_mhz=None, spi_address=None):
         if raw[3] == 0:
             total += raw[0]
             start = upper + int.from_bytes(raw[1:3], "big")
-            if spi_mhz is not None and start < spi_address+4 and start+raw[0] > spi_address:
-                for a in range(max(start, spi_address), min(start+raw[0], spi_address+4)):
-                    require(a not in tag, "duplicate SPI clock bytes")
+            if width and start < address+width and start+raw[0] > address:
+                for a in range(max(start, address), min(start+raw[0], address+width)):
+                    require(a not in tag, "overlapping HEX records")
                     tag[a] = raw[4+a-start]
-    if spi_mhz is not None:
-        require(len(tag) == 4 and bytes(tag[k] for k in sorted(tag)) == struct.pack("<I", spi_mhz),
-                "firmware SPI clock mismatch")
-    require(total > 0, "no firmware data")
+    require(total > 0 and len(tag)==width, "missing firmware data")
+    return bytes(tag[k] for k in sorted(tag))
+
+
+def check_hex(data, spi_mhz=None, spi_address=None):
+    if spi_mhz is None:
+        hex_window(data,0,0)
+        return
+    require(type(spi_mhz) is int and spi_mhz in SPI_MHZ, "invalid SPI clock")
+    require(hex_window(data,spi_address,4) == struct.pack("<I",spi_mhz),
+            "firmware SPI clock mismatch")
 
 
 def main():

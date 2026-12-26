@@ -9,9 +9,11 @@
 #else
 #error "Unsupported SPI1 PPS clock"
 #endif
-#define LAB_BRG (LAB_FP_MHZ/(2u*LAB_SPI_MHZ) - 1u)
+/* CLKGEN9 uses FRC/2 or PLL1/2, numerically equal to FP. */
+#define LAB_SPI_INPUT_MHZ (LAB_SPI_MHZ == 2 ? 4u : 96u)
+#define LAB_BRG (LAB_SPI_INPUT_MHZ/(2u*LAB_SPI_MHZ) - 1u)
 #define LAB_RAW_PER_TICK (LAB_FP_MHZ/4u)
-_Static_assert(2u*(LAB_BRG+1u)*LAB_SPI_MHZ == LAB_FP_MHZ, "fractional SCK");
+_Static_assert(2u*(LAB_BRG+1u)*LAB_SPI_MHZ == LAB_SPI_INPUT_MHZ, "fractional SCK");
 
 /* T1 counts FP/8. Retain the fractional part across reads and raw counter
  * wrap. Service more often than one counter period (358 s at 12 MHz). */
@@ -51,6 +53,7 @@ static mcu_hal_status_t lab_probe(const mcu_hal_lan9253_t *esc,
     return MCU_HAL_OK;
 }
 
+#ifndef SHAFT_DMA
 /* In 8-bit enhanced mode both FIFOs hold four bytes. Limit in-flight
  * bytes even if all queued words complete before the CPU gets another turn.
  * The deadline covers the entire frame including the trailing clock. */
@@ -77,4 +80,5 @@ static mcu_hal_status_t lab_exchange(const mcu_hal_spi_transfer_t *x,
     if (lab_overrun() || !lab_empty()) return MCU_HAL_EIO;
     return clock_valid() ? MCU_HAL_OK : MCU_HAL_ESTATE;
 }
+#endif
 #endif

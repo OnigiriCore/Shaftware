@@ -7,6 +7,10 @@
 #include "cia402appl.h"
 #include "coeappl.h"
 #include <assert.h>
+#ifdef SHAFT_HOST_AB
+#include <math.h>
+#include <stdbool.h>
+#endif
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
@@ -15,7 +19,36 @@ enum { MBX_RX = 0x1000, MBX_TX = 0x1080, MBX_BYTES = 128,
        PDO_RX = 0x1100, PDO_TX = 0x1400, ESC_BYTES = 0x2000 };
 static uint8_t memory[ESC_BYTES];
 static mcu_hal_tick_t now_ticks;
+static uint32_t tick_us = 1;
+#ifdef SHAFT_IRQ
+extern void shaft_tick(uint32_t,bool);
+extern volatile uint32_t shaft_expirations;
+static bool masked;
+static uint32_t fired, inside_spi;
+uint32_t shaft_raw(void) { return now_ticks*tick_us*12u; }
+void shaft_lock(void) { assert(!masked); masked=true; }
+void shaft_unlock(void) { assert(masked); masked=false; }
+static void interrupt_until_now(bool spi)
+{
+    assert(!masked);
+    const uint32_t step=12000u/SHAFT_KHZ;
+    static uint32_t prev;
+    assert(shaft_raw()-prev < 12000000u);
+    while (shaft_raw()-prev>=step) {
+        prev+=step;
+        shaft_tick(prev,false);
+        ++fired;
+        if (spi) ++inside_spi;
+    }
+}
+#endif
 static uint32_t operations, wire_bytes;
+#ifdef MCU_HAL_LAB_SYNC0
+static unsigned rx_frames, tx_frames;
+#ifdef SHAFT_DIRECT
+static unsigned fast_reads;
+#endif
+#endif
 #ifdef MCU_HAL_LAN9253_BURST
 static unsigned fifo_limit = 16;
 #endif
@@ -71,7 +104,7 @@ static mcu_hal_tick_t test_now(void) { return now_ticks; }
 static void esc_read(uint16_t address, uint8_t *data, size_t length)
 {
     assert(data != NULL && length && (size_t)address + length <= ESC_BYTES);
-    put32(memory + 0x910, now_ticks * 1000u);
+    put32(memory + 0x910, now_ticks * (tick_us*1000u));
     memcpy(data, memory + address, length);
     if (contains(address, length, 0x98e)) event_clear(4);
     if (contains(address, length, 0x120)) event_clear(0x001u);
@@ -98,6 +131,12 @@ static void fifo_start(fifo_t *fifo)
     fifo->length = (uint16_t)(fifo->descriptor >> 16);
     assert(fifo->address >= 0x1000u && fifo->length > 0u &&
            (uint32_t)fifo->address + fifo->length <= ESC_BYTES);
+#ifdef MCU_HAL_LAB_SYNC0
+    if (fifo->length == 26) {
+        if (fifo->address == PDO_RX) ++rx_frames;
+        if (fifo->address == PDO_TX) ++tx_frames;
+    }
+#endif
     fifo->moved = 0u; fifo->available = false; fifo->busy = true;
 }
 
@@ -138,10 +177,45 @@ mcu_hal_status_t mcu_hal_spi_transfer(uint8_t bus, const mcu_hal_spi_transfer_t 
 {
     uint16_t address;
     uint32_t value = 0;
-    assert(bus == 0u && xfer && xfer->tx && xfer->length >= 7u);
+    assert(bus == 0u && xfer && xfer->tx && xfer->length >= 4u);
+#ifdef SHAFT_IRQ
+    interrupt_until_now(false);
+#endif
     ++operations; ++now_ticks; wire_bytes += (uint32_t)xfer->length;
+#ifdef SHAFT_IRQ
+    interrupt_until_now(true);
+#endif
     if (fail_io) return MCU_HAL_EIO;
     address = (uint16_t)((uint16_t)xfer->tx[1] << 8 | xfer->tx[2]);
+#ifdef SHAFT_DIRECT
+    if (address == 0x3064 || address == 0x3074) {
+        assert(xfer->tx[0] == 3 && xfer->length == 7);
+        address -= 0x3000;
+    } else {
+        assert(address >= 0x4000 && address < 0x6000 && xfer->length <= 34);
+        address -= 0x4000;
+        if (xfer->tx[0] == 11) {
+#ifdef MCU_HAL_LAB_SYNC0
+            ++fast_reads;
+#endif
+            size_t n = xfer->tx[3];
+            assert(n >= 1 && n <= 26 && xfer->rx);
+            assert(xfer->length == 5 + address%4u + n);
+            memset(xfer->rx,0xad,xfer->length);
+            esc_read(address,xfer->rx+xfer->length-n,n);
+#ifdef MCU_HAL_LAB_SYNC0
+            if (address == PDO_RX && n == 26) ++rx_frames;
+#endif
+        } else {
+            assert(xfer->tx[0] == 2 && !xfer->rx && xfer->length <= 29);
+            esc_write(address,xfer->tx+3,xfer->length-3);
+#ifdef MCU_HAL_LAB_SYNC0
+            if (address == PDO_TX && xfer->length == 29) ++tx_frames;
+#endif
+        }
+        return MCU_HAL_OK;
+    }
+#endif
 #ifdef MCU_HAL_LAN9253_BURST
     if (xfer->length > 7u) {
         bool rd = xfer->tx[0] == 3u;
@@ -212,11 +286,15 @@ static void configure_sm(unsigned channel, uint16_t address, uint16_t length,
 
 static void prepare_model(void)
 {
-    mcu_hal_time_source_t source = {test_now, 1u};
+    mcu_hal_time_source_t source = {test_now, tick_us};
     assert(mcu_hal_time_bind(&source) == MCU_HAL_OK);
     memset(memory, 0, sizeof(memory));
     memory[5] = 4; memory[6] = 4; /* four SMs, four KiB DPRAM */
+#ifdef SHAFT_DIRECT
+    memory[0x140] = 0x82;
+#else
     memory[0x140] = 0x80;
+#endif
     put16(memory + 0x400, 2498u);
     put16(memory + 0x420, 1000u);
     put16(memory + 0x440, 1u);
@@ -230,6 +308,9 @@ static void prepare_model(void)
 
 static void service(void)
 {
+#ifdef SHAFT_IRQ
+    interrupt_until_now(false);
+#endif
     mcu_hal_status_t status = mcu_hal_ssc_service();
     if (status != MCU_HAL_OK) fprintf(stderr, "service failure %d, AL=0x%x code=0x%x\n",
                                      status, get16(memory + 0x130), get16(memory + 0x134));
@@ -611,6 +692,95 @@ static void virtual_test(const char *scenario)
     assert((get16(x)&0x6f) == 0x21 && (get16(y)&0x6f) == 0x21);
     send_lab(7,7,8,9,0,0);
     assert((get16(x)&0x6f) == 0x23 && (get16(y)&0x6f) == 0x23);
+#ifdef SHAFT_MULTIRATE
+    extern uint32_t lab_steps[3];
+#ifndef SHAFT_KHZ
+#define SHAFT_KHZ 20
+#endif
+#ifdef SHAFT_HOST_AB
+    if (!strncmp(scenario, "circle", 6)) {
+        extern bool lab_bypass;
+        lab_bypass = !strcmp(scenario, "circle-base");
+        double sum = 0, xy = 0;
+        for (unsigned k = 0; k < 2000; ++k) {
+            double angle = 6.283185307179586*k/1000;
+            uint32_t begin = now_ticks;
+            int32_t a = (int32_t)lround(1000*cos(angle)), b = (int32_t)lround(1000*sin(angle));
+#ifdef SHAFT_TUNED_CSP
+            bool ff = !strcmp(scenario,"circle-ff");
+            for (unsigned axis=0; axis<2; ++axis) {
+                uint8_t *p = memory + PDO_RX + 13*axis;
+                int32_t speed = (int32_t)lround(6283.18530718*(axis ? cos(angle) : -sin(angle)));
+                put16(p,15);
+                put32(p+2,(uint32_t)(axis ? b : a));
+                put32(p+6,ff ? (uint32_t)speed : 0);
+                put16(p+10,0);
+                p[12] = 8;
+            }
+            event_set(0x400);
+            service(); service(); service();
+#else
+            send_lab(15,15,8,8,a,b);
+#endif
+            assert(now_ticks-begin < 1000);
+            now_ticks = begin+1000;
+            if (k >= 1000) {
+                double err = hypot(feedback(x,8), feedback(y,8))-1000;
+                double dx = (double)feedback(x,8)-a, dy = (double)feedback(y,8)-b;
+                xy += dx*dx+dy*dy;
+                sum += err*err;
+            }
+        }
+        assert(lab_steps[0] > 1950*SHAFT_KHZ && sum < 1000.0*100*100);
+        printf("PASS %s radius RMS %.6f XY RMS %.6f counts\n", scenario, sqrt(sum/1000),sqrt(xy/1000));
+        if (!strcmp(scenario,"circle-ff")) assert(xy < 1000.0*30*30);
+        return;
+    }
+#endif
+    for (unsigned k = 0; k < 150; ++k) {
+        now_ticks += 900;
+        send_lab(15,15,8,8,1000,-500);
+    }
+    assert(feedback(x,8) > 800 && feedback(y,8) < -400);
+#ifdef SHAFT_IRQ
+    assert(lab_steps[0] > 125*SHAFT_KHZ &&
+           lab_steps[1]==(lab_steps[0]+SHAFT_KHZ/10-1)/(SHAFT_KHZ/10) &&
+           lab_steps[2]==(lab_steps[0]+SHAFT_KHZ/4-1)/(SHAFT_KHZ/4));
+    printf("timer active %u speed %u position %u, %u of %u IRQs inside SPI\n",
+           lab_steps[0],lab_steps[1],lab_steps[2],inside_spi,fired);
+    assert(inside_spi);
+#else
+    assert(lab_steps[0] > 125*SHAFT_KHZ &&
+           lab_steps[1] == (lab_steps[0]+SHAFT_KHZ/4-1)/(SHAFT_KHZ/4) &&
+           lab_steps[2] == (lab_steps[0]+SHAFT_KHZ/2-1)/(SHAFT_KHZ/2));
+#endif
+    send_lab(2,15,8,8,1000,-500);
+    uint32_t held = lab_steps[0];
+    now_ticks += 1000; service();
+    assert(held == lab_steps[0]);
+    send_lab(0,0,8,8,0,0); send_lab(0,0,8,8,0,0);
+    for (unsigned k = 0; k < 8; ++k) {
+        unsigned cw = k < 2 ? 6 : k < 4 ? 7 : 15;
+        now_ticks += 500;
+        send_lab(cw,cw,8,8,INT32_MIN,INT32_MAX);
+    }
+    assert(lab_steps[0] > held);
+    held = lab_steps[0];
+    now_ticks += 3100;
+#ifdef SHAFT_IRQ
+    interrupt_until_now(false);
+    assert(shaft_expirations && lab_steps[0]>held);
+    held=lab_steps[0];
+#endif
+    service();
+    for (unsigned k = 0; k < 4; ++k) {
+        now_ticks += 500;
+        send_lab(15,15,8,8,0,0);
+    }
+    assert(held == lab_steps[0] && !feedback(x,9) && !feedback(y,9));
+    puts("PASS multirate XY, ratios, quick stop, extreme position, stale latch");
+    return;
+#endif
     if (!strcmp(scenario, "tracking")) { tracking(); return; }
     if (!strcmp(scenario, "sweep")) {
         send_lab(15,15,8,8,0,0);
@@ -656,7 +826,24 @@ int main(int argc, char **argv)
     uint32_t before;
     assert(argc == 2);
     if (strcmp(argv[1], "timer-wrap") == 0) now_ticks = UINT32_MAX - 5000u;
+    if (!strcmp(argv[1],"dc-125") || !strcmp(argv[1],"dc-62")) tick_us = 2;
     prepare_model();
+#ifdef SHAFT_DIRECT
+    if (!strcmp(argv[1], "direct-check")) {
+        uint8_t scratch[32];
+        assert(mcu_hal_lan9253_pdi_read(&esc,0xfff,scratch,2)==MCU_HAL_ERANGE);
+        assert(mcu_hal_lan9253_pdi_write(&esc,0x1fff,scratch,2)==MCU_HAL_ERANGE);
+        memory[0x140] = 0x80;
+        assert(mcu_hal_lan9253_pdi_open(&esc,0,5000u)==MCU_HAL_ENOTSUP);
+        assert(mcu_hal_lan9253_pdi_write(&esc,0x1000,scratch,2)==MCU_HAL_ESTATE);
+        memory[0x140] = 0x82;
+        assert(!mcu_hal_lan9253_pdi_open(&esc,0,5000u));
+        esc.csr_timeout_ticks = 2;
+        assert(mcu_hal_lan9253_pdi_read(&esc,0x1000,scratch,32)==MCU_HAL_ETIMEOUT);
+        assert(!esc.initialized);
+        return 0;
+    }
+#endif
 #ifdef MCU_HAL_VIRTUAL_AXES
 #ifdef MCU_HAL_LAB_SYNC0
     memory[0x151] = 0x0c;
@@ -685,8 +872,13 @@ int main(int argc, char **argv)
                     assert(memory[a-1] == 0xab && memory[a+n] == 0xab);
                     assert(!memcmp(src, memory+a, n) && !memcmp(dst,src,n));
                     if (n == 26 && !offset && fifo_limit == 16) {
+#ifdef SHAFT_DIRECT
+                        assert(operations == 2 && wire_bytes == 60);
+                        puts("PASS aligned direct 26+26 B: 2 SPI transactions, 60 wire bytes");
+#else
                         assert(operations == 12 && wire_bytes == 132);
                         puts("PASS aligned 26+26 B, ready FIFO: 12 SPI transactions, 132 wire bytes");
+#endif
                     }
                 }
             }
@@ -716,19 +908,28 @@ int main(int argc, char **argv)
         return 0;
     }
 #ifdef MCU_HAL_LAB_SYNC0
-    if (!strcmp(argv[1], "tracking") || !strcmp(argv[1], "dc-virtual") || !strcmp(argv[1], "dc-loss")) {
+    bool wire = !strcmp(argv[1], "dc-wire");
+    uint32_t period = 10000000;
+#if defined(SHAFT_DIRECT) && defined(SHAFT_MULTIRATE)
+    if (!strcmp(argv[1],"dc-125")) period = 125000;
+    if (!strcmp(argv[1],"dc-62")) period = 62500;
+#endif
+    if (wire || period != 10000000 || !strcmp(argv[1], "tracking") || !strcmp(argv[1], "dc-virtual") || !strcmp(argv[1], "dc-loss")) {
         start(); preop();
         configure_sm(2, PDO_RX, 26, 0x64);
         configure_sm(3, PDO_TX, 26, 0x20);
         memory[0x981] = 3;
-        put32(memory + 0x9a0, 10000000);
+        put32(memory + 0x9a0, period);
         request_state(4); expect_state(4,0);
         assert(upload(0x1c32,1,2) == 2);
         request_state(8);
-        for (unsigned j = 0; j < 45; ++j) {
-            now_ticks += 10000;
+        unsigned origin = now_ticks;
+        for (unsigned j = 1; j <= 450000000u/period; ++j) {
+            if (period == 10000000) now_ticks += 10000;
+            else now_ticks = origin + j*period/(1000*tick_us);
             event_set(0x404);
-            service(); service();
+            service();
+            if (period == 10000000) service();
             assert(!(get16(memory+0x220) & 4));
         }
         expect_state(8,0);
@@ -742,6 +943,66 @@ int main(int argc, char **argv)
             tracking();
             return 0;
         }
+#if defined(SHAFT_DIRECT) && defined(SHAFT_MULTIRATE)
+        if (period != 10000000) {
+            /* Deliver simultaneous events at absolute timestamps with +/-1 us
+             * jitter quantized to 2 us. Use one tick per SPI call for budgets.
+             * ACK and state are real SSC. No CPU deadline is simulated. */
+            extern uint32_t lab_steps[3];
+            uint32_t count = 100000000u/period;
+            uint32_t peak = 0, worst = 0, steps = 0;
+            origin = now_ticks;
+            for (uint32_t j=1; j<=count*2; ++j) {
+                uint32_t due = origin + (j*period/1000u + j%3u - 1)/tick_us;
+                assert(due >= now_ticks);
+                now_ticks = due;
+                unsigned cw = j < 4 ? 6 : j < 8 ? 7 : 15;
+                uint8_t *rx = memory + PDO_RX;
+                for (unsigned a=0; a<2; ++a,rx+=13) {
+                    put16(rx,cw);
+                    put16(rx+10,(uint16_t)(a ? -250 : 250));
+                    rx[12] = 10;
+                }
+                operations = wire_bytes = rx_frames = tx_frames = fast_reads = 0;
+                event_set(0x404);
+                service();
+                assert(get16(memory+0x130)==8 && rx_frames==1 && tx_frames==1);
+                assert(!(get16(memory+0x220)&0x404));
+                if (j==count) steps=lab_steps[0];
+                if (j<=count) continue;
+                if (wire_bytes>peak) peak=wire_bytes;
+                /* Nominal full programmed waits + shifted bytes, no SW time. */
+                uint32_t ns = (wire_bytes*4u + operations*5u + fast_reads*3u)*1000u;
+                if ((ns+11)/12>worst) worst=(ns+11)/12;
+            }
+            uint32_t ran=lab_steps[0]-steps;
+            assert(ran+1 >= 100*SHAFT_KHZ && ran <= 100*SHAFT_KHZ+1);
+            assert((int16_t)get16(memory+PDO_TX+10)>100);
+            assert((int16_t)get16(memory+PDO_TX+23)<-100);
+            printf("Sync0 stimulus %u ns OP %u updates, %u inner steps/100ms, peak %u B, "
+                   "wire+wait model %u ns, no CPU budget validation\n",
+                   period,count,ran,peak,worst);
+            /* Recovering events with both old enable words must not rearm. */
+            uint32_t held = lab_steps[0];
+            now_ticks += (3*period+1999u)/2000u;
+#ifdef SHAFT_IRQ
+            now_ticks+=500/SHAFT_KHZ+1;
+            interrupt_until_now(false);
+            assert(shaft_expirations && lab_steps[0]>held && inside_spi);
+            held=lab_steps[0];
+            printf("independent timeout, %u of %u IRQs inside SPI\n",inside_spi,fired);
+#endif
+            for (unsigned i=0; i<5; ++i) {
+                event_set(0x404);
+                service();
+                now_ticks += 2;
+            }
+            assert(lab_steps[0]==held);
+            assert(!get16(memory+PDO_TX+10) && !get16(memory+PDO_TX+23));
+            puts("PASS short DC age latch, no restart with stale enable");
+            return 0;
+        }
+#endif
         for (unsigned j = 0; j < 32; ++j) {
             unsigned cw = j < 2 ? 6 : j < 4 ? 7 : 15;
             now_ticks += 10000;
@@ -750,6 +1011,29 @@ int main(int argc, char **argv)
         }
         assert((int16_t)get16(memory+PDO_TX+10) > 100);
         assert((int16_t)get16(memory+PDO_TX+23) < -100);
+        if (wire) {
+            /* Count full service accesses under simultaneous Sync0 and PDO events.
+             * This measures wire demand, not elapsed time at a new DC period. */
+            unsigned peak = 0, max_ops = 0;
+            uint32_t total = 0;
+            for (unsigned j = 0; j < 128; ++j) {
+                operations = wire_bytes = rx_frames = tx_frames = 0;
+                now_ticks += 10000;
+                event_set(0x404);
+                service();
+                assert(rx_frames == 1 && tx_frames == 1);
+                assert(!(get16(memory+0x220) & 0x404));
+                total += wire_bytes;
+                if (wire_bytes > peak) peak = wire_bytes;
+                if (operations > max_ops) max_ops = operations;
+            }
+            printf("DC 128 updates, total=%u bytes, peak=%u bytes, %u frames, "
+                   "24 MHz wire floor=%u ns (125us=%s 62.5us=%s)\n",
+                   total, peak, max_ops, (peak*1000+2)/3,
+                   peak <= 375 ? "within-wire-only" : "over",
+                   peak <= 187 ? "within-wire-only" : "over");
+            return 0;
+        }
         if (!strcmp(argv[1], "dc-loss")) {
             now_ticks += 45000;
             service(); service();
@@ -764,6 +1048,12 @@ int main(int argc, char **argv)
     }
 #endif
     if (!strcmp(argv[1], "tracking") || !strcmp(argv[1], "sweep") ||
+#ifdef SHAFT_HOST_AB
+        !strcmp(argv[1], "circle") || !strcmp(argv[1], "circle-base") ||
+#ifdef SHAFT_TUNED_CSP
+        !strcmp(argv[1], "circle-ff") ||
+#endif
+#endif
         !strcmp(argv[1], "virtual") || !strcmp(argv[1], "bad-size")) {
         virtual_test(argv[1]); return 0;
     }

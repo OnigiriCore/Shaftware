@@ -37,7 +37,22 @@ def main():
                         default="33AK512MPS512")
     parser.add_argument("--sync0", action="store_true", help="polled AL event lab variant")
     parser.add_argument("--spi-mhz", type=int, choices=SPI_MHZ, default=2)
+    parser.add_argument("--timer-irq", action="store_true", help="offline two-axis SCCP1 timer experiment")
+    parser.add_argument("--rate-khz", type=int, choices=(40,100))
+    parser.add_argument("--motorbench", type=Path, help="external motorBench 2.50 input tree")
+    parser.add_argument("--ak-pi", type=Path, help="external 2.56.0 AK reference")
+    parser.add_argument("--lab-o3", action="store_true")
     args = parser.parse_args()
+    if args.timer_irq:
+        if not (args.motorbench and args.ak_pi and args.rate_khz and args.spi_mhz==24):
+            parser.error("timer profile requires --motorbench --ak-pi --rate-khz and --spi-mhz 24")
+        if args.ak_pi.resolve().is_relative_to(ROOT):
+            parser.error("supply the AK reference outside the checkout")
+        from twincat_lab import FIXTURE
+        if (args.vendor_id,args.product_code,args.revision,args.serial) != FIXTURE:
+            parser.error("timer experiment accepts offline fixture IDs only")
+    elif args.motorbench or args.ak_pi or args.rate_khz or args.lab_o3:
+        parser.error("timer options require --timer-irq")
     require_hal()
     if not args.virtual_axes or not args.communication_bringup:
         parser.error("use twincat_lab.py or pass --virtual-axes --communication-bringup")
@@ -63,6 +78,9 @@ def main():
     if device_header is None:
         parser.error("exact device header missing")
     out = ROOT / "build" / lab_folder(args.device, args.sync0, args.spi_mhz)
+    if args.timer_irq:
+        opt = "-O3" if args.lab_o3 else ""
+        out = out.with_name(out.name+opt+f"-multirate-r8-{args.rate_khz}k-dma-direct-tuned-akpi-irq")
     out.mkdir(parents=True, exist_ok=True)
     stem = "lab"
     elf, map_file, evidence = (out / (stem + ".elf"), out / (stem + ".map"),
@@ -72,7 +90,7 @@ def main():
         file.unlink(missing_ok=True)
     target = ROOT / "targets" / ("dspic" + args.device.lower())
     common = [str(compiler), f"-mcpu={args.device}", f"-mdfp={pack}",
-              "-std=c11", "-O1", "-fno-strict-aliasing", "-Wall", "-Wextra",
+              "-std=c11", "-O3" if args.lab_o3 else "-O1", "-fno-strict-aliasing", "-Wall", "-Wextra",
               "-I" + str(ROOT / "include"), "-I" + str(HAL / "include"), "-I" + str(ROOT / "compat/ssc"),
               "-I" + str(src), "-I" + str(target),
               "-include", str(ROOT / "compat/ssc/ssc_config.h")]
@@ -83,12 +101,21 @@ def main():
         common.append("-DMCU_HAL_SSC_COMM_BRINGUP=1")
     sources = [src / name for name in SSC_FILES] + [
         ROOT / "compat/ssc/ssc_port.c", HAL / "src/core/time.c",
-        HAL / "src/core/lan9253_esc.c", HAL / "src/core/foc_core.c"]
+        (ROOT / "experiments/shaft/direct.c" if args.timer_irq else HAL / "src/core/lan9253_esc.c"), HAL / "src/core/foc_core.c"]
     common.append(f"-DLAB_SPI_MHZ={args.spi_mhz}")
     sources += [ROOT / "compat/ssc/virtual_axes.c", target / "ssc_lab_config.c",
                 target / "ssc_lab_main.c"]
     if args.sync0:
         common.append("-DMCU_HAL_LAB_SYNC0=1")
+    if args.timer_irq:
+        from shaft_motor import prepare_timer
+        from shaft_ak_pi import pi_inputs, verify_dsp
+        prepare_timer(args.motorbench,out,HAL)
+        pi_file, pi_flags, pi_headers = pi_inputs(args.ak_pi)
+        common.extend(["-DSHAFT_IRQ=1","-DSHAFT_MULTIRATE=1",f"-DSHAFT_KHZ={args.rate_khz}",
+                       "-DSHAFT_DMA=1","-DSHAFT_DIRECT=1","-DSHAFT_TUNED_CSP=1",
+                       "-DSHAFT_CURRENT_BACKEND=1","-DSHAFT_WAVE4=1","-DSHAFT_AK_PI=1","-I"+str(out)])
+        sources.extend([ROOT/"experiments/shaft/r9_current.c",pi_file])
     commands, objects = [], []
     with (out / "compile-link.log").open("w") as log:
         log.write(version)
@@ -102,6 +129,16 @@ def main():
             command = common + (["-Werror"] if source.is_relative_to(ROOT) else [])
             if args.virtual_axes:
                 command += lab_flags(source)
+            if args.ak_pi and source.name in ("sat_PI.c","r9_current.c"):
+                # No injected SSC or MC106 board headers in either PI unit.
+                command = [str(compiler), f"-mcpu={args.device}", f"-mdfp={pack}",
+                           "-std=gnu11", "-O3" if args.lab_o3 else "-O1",
+                           "-I"+str(HAL/"include"), "-I"+str(out),
+                           "-DSHAFT_TUNED_CSP=1", f"-DSHAFT_KHZ={args.rate_khz}", *pi_flags]
+                if source != pi_file:
+                    command += ["-Wall", "-Wextra", "-Werror"]
+                    if args.timer_irq:
+                        command.append("-DSHAFT_IRQ=1")
             run(command + ["-MMD", "-MF", str(obj.with_suffix(".d")),
                            "-c", str(source), "-o", str(obj)])
             objects.append(obj)
@@ -141,6 +178,13 @@ def main():
         if any(s in symbols for s in ("mcu_hal_foc_hw_", "ak_foc_platform_", "mcu_hal_adc_open")):
             raise SystemExit("unexpected physical control backend in lab link")
         local_headers += [target / "ssc_lab_pins.h", target / "ssc_lab_io.h"]
+        if args.timer_irq:
+            for name in ("MCAF_ControllerPIUpdate","shaft_pair_current","shaft_axis_gains"):
+                if not any(line.split()[-1].lstrip("_")==name for line in symbols.splitlines() if line.strip()):
+                    raise ValueError("missing timer PI entry " + name)
+            local_headers.extend([target/"ssc_lab_irq.h",target/"ssc_lab_dma.h",
+                                  ROOT/"compat/ssc/shaft_foc.h",out/"motors.json",out/"shaft_gains.h",
+                                  out/"shaft_wave.inc",*pi_headers])
         artifacts.append(hexfile)
     result = {"scope": "exact_device_compile_link_only", "device": args.device,
               "virtual_axes": args.virtual_axes, "sync0": args.sync0, "dfp_version": release,
@@ -157,12 +201,31 @@ def main():
               "stack_high_water_measured": False, "SSC": "COMPILED_LINKED",
               "TwinCAT": "NOT_RUN", "HIL": "NOT_RUN", "power_stage": "NEVER_ENABLED"}
     if args.virtual_axes:
+        result.update(timer_irq=args.timer_irq, rate_khz=args.rate_khz, tuned_csp=args.timer_irq,
+                      direct_pdi=args.timer_irq, multirate=args.timer_irq, motorbench=args.timer_irq)
+        result["requested_optimization"] = "O3" if args.lab_o3 else "O1"
         result["spi_mhz"] = args.spi_mhz
+        if args.timer_irq:
+            from twincat_lab import hex_window
+            vector, = [int(line.split()[0],16) for line in symbols.splitlines()
+                       if line.split() and line.split()[-1]=="__CCT1Interrupt"]
+            image = hexfile.read_bytes()
+            if not vector or int.from_bytes(hex_window(image,0x8000f0,4),"little") != vector:
+                raise ValueError("CCT1 interrupt vector mismatch")
+            result["timer"] = dict(vector=vector, period_fp=96000//args.rate_khz,
+                                   speed_hz=10000, position_hz=4000, timing="NOT_MEASURED")
+        result["spi_clock"] = "PLL2/CLKGEN9" if args.timer_irq else "CLKGEN9"
+        result["spi_dma"] = args.timer_irq
         tags = [int(line.split()[0], 16) for line in symbols.splitlines()
                 if line.split() and line.split()[-1].lstrip("_") == "ak_ssc_spi_mhz"]
         if len(tags) != 1:
             raise SystemExit("missing or ambiguous SPI clock symbol")
         result["spi_mhz_address"] = tags[0]
+        pdi, = [int(line.split()[0], 16) for line in symbols.splitlines()
+                if line.split() and line.split()[-1].lstrip("_") == "ak_ssc_pdi_mode"]
+        result["pdi_address"] = pdi
+    if args.ak_pi:
+        result["ak_pi"] = verify_dsp(compiler, pack, elf, 3 if args.lab_o3 else 1)
     evidence.write_text(json.dumps(result, indent=2) + "\n")
     print(args.device, "SSC: compile/link PASS, unresolved strong symbols 0; physical operation NOT RUN")
     print("Evidence:", evidence.relative_to(ROOT))
