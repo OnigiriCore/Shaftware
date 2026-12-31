@@ -530,6 +530,15 @@ static void publish_pair(void)
     age_limit = (36u*ns+999u)/1000u;
 #endif
     shaft_lock();
+#ifdef SHAFT_RL40
+    /* Catch a gap even when the next PDO arrives just before the ISR.
+     * Disarm under the timer lock. Stop both loads outside it below. */
+    if (armed && fresh && received - stamp >= lifetime) {
+        ++shaft_expirations;
+        expired = true;
+        armed = false;
+    }
+#endif
     if (fresh && disabled) expired = false;
     if (shadow[0].objErrorCode || shadow[1].objErrorCode) ready = false;
     if (changed) {

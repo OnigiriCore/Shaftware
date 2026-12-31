@@ -60,3 +60,30 @@ class Native40(unittest.TestCase):
             result = subprocess.run(cmd+extra, cwd=ROOT, capture_output=True)
             self.assertIn(b"--rl40 requires", result.stderr)
             self.assertEqual(result.returncode, 2)
+
+    def test_replay_must_use_the_exported_model(self):
+        import math
+
+        def measurements(imbalance, bias):
+            for axis in ("0", "1"):
+                for channel in ("d", "q"):
+                    r = 0.32 + (imbalance if channel == "q" else -imbalance)
+                    decay = math.exp(-r * 25e-6 / 0.0003)
+                    current = 0
+                    for k in range(512):
+                        voltage = (2.6, -1.4, 0.8, -2.2)[(k // 32) % 4]
+                        yield axis, channel, k*25, voltage, current
+                        current = decay*current + (1-decay)*(voltage+bias)/r
+
+        for imbalance, bias in [(0.0064, 0), (0, 0.025)]:
+            with self.subTest(imbalance=imbalance, bias=bias), self.assertRaises(ValueError):
+                identify(measurements(imbalance, bias))
+        result = identify(measurements(0, 0.001))
+        for motor in result:
+            self.assertTrue(0.002 < motor["peak_error_a"] < 0.004)
+
+    def test_non_integral_timestamp_is_not_rounded(self):
+        rows = list(demo())
+        rows[0] = (*rows[0][:2], 0.25, *rows[0][3:])
+        with self.assertRaises(ValueError):
+            identify(rows)

@@ -1,0 +1,32 @@
+name: Virtual axes
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: OnigiriCore/Onigiri_PeripheralCore
+          ref: aefcaa85bf29618a72fd5c1da79b8bf71f367df1
+          path: third_party/PeripheralCore
+          persist-credentials: false
+      - name: Run public regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:third_party/PeripheralCore)" = "$(git -C third_party/PeripheralCore rev-parse HEAD)"
+          python3 -m unittest discover -s tests/ssc -v
+          python3 third_party/PeripheralCore/tools/mcu.py host

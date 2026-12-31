@@ -126,7 +126,9 @@ bus. Keep captures and generated files outside version control.
 
 The tool fits a discrete RL model with an offset per channel, checks
 polarity, excitation, sample continuity, d/q resistance agreement and
-open-loop replay on the reserved quarter (10 mA peak limit). It writes
+open-loop replay on the reserved quarter (10 mA peak limit). Both the
+one-step training check and the held-out replay use the exported common
+resistance and d/q inductances, without the fitted offsets. It writes
 R in ohms, Ld and Lq in henries and Q15 PI coefficients for a 350 Hz
 design to motors.json and shaft_rl.h. Use results only from a successful
 run. The tool neither excites hardware nor estimates mechanical parameters.
@@ -134,7 +136,9 @@ run. The tool neither excites hardware nor estimates mechanical parameters.
 The host test feeds the generated coefficients into the same virtual axis
 code and native FOC used by this profile. It exercises 800 paired PDOs at
 125 us, 40/10/4 kHz current/speed/position scheduling, timer wrap, timeout,
-rearm and paired fault handling with test object storage. This checks
+rearm and paired fault handling with test object storage. In RL40 a gap
+of three Sync0 periods or more latches expiry even if the next command
+arrives between timer ticks. Disable both axes before rearming. This checks
 logical time only. No SSC, network traffic or measured timing is simulated.
 
 Optional compile/link only with separately supplied SSC, XC-DSC 4.00

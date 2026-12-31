@@ -68,6 +68,19 @@ int main(void)
     command(0, 8);
     command(15, 8);
     assert(armed);
+    /* A fresh PDO cannot mask an inter-frame timeout between ISR calls. */
+    now = stamp + lifetime - 1;
+    command(15, 8);
+    assert(armed && shaft_expirations == 1);
+    for (unsigned late = 0; late < 2; ++late) {
+        now = stamp + lifetime + late;
+        command(15, 8);
+        assert(!armed && expired && shaft_expirations == 2+late);
+        assert(!axes[0].foc.outputs_enabled && !axes[1].foc.outputs_enabled);
+        command(0, 8);
+        command(15, 8);
+        assert(armed);
+    }
     shaft_tick(now, true);
     assert(!armed && expired);
     command(0, 8);

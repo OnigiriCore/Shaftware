@@ -45,15 +45,24 @@ def fit(samples):
     c = mn - a*mi - b*mv
     if not (0 < a < 1 and b > 0 and abs(c) <= 0.05*b):
         raise ValueError("invalid pole, polarity or offset")
+    r = (1-a)/b
+    return r, -r*DT/math.log(a)
+
+
+def replay(samples, r, inductance):
+    # Use the exported common resistance and no hidden regression intercept.
+    end = len(samples) * 3 // 4
+    a = math.exp(-r*DT/inductance)
+    b = -math.expm1(-r*DT/inductance)/r
     pred = samples[end][0]
-    error = max(abs(a*i+b*v+c-n) for i, v, n in rows)
+    error = max(abs(a*i + b*v - n)
+                for (i, v), (n, _) in zip(samples[:end], samples[1:]))
     for (_, v), (n, _) in zip(samples[end:], samples[end+1:]):
-        pred = a*pred + b*v + c
+        pred = a*pred + b*v
         error = max(error, abs(pred - n))
     if error > 0.01 or max(i for i, _ in samples[end:])-min(i for i, _ in samples[end:]) < 0.05:
         raise ValueError("replay error or flat holdout")
-    r = (1-a)/b
-    return r, -r*DT/math.log(a), error
+    return error
 
 
 def identify(rows):
@@ -63,16 +72,20 @@ def identify(rows):
             raise ValueError("unknown channel")
         samples = channels[axis, dq]
         v, i = float(voltage), float(current)
-        if int(time) != PERIOD*len(samples) or not (abs(v) <= 12 and abs(i) < 9.99):
+        if isinstance(time, str):
+            time = int(time)
+        if time != PERIOD*len(samples) or not (abs(v) <= 12 and abs(i) < 9.99):
             raise ValueError("time, voltage or current outside lab envelope")
         samples.append((i, v))
     result = []
     for axis in ("0", "1"):
-        rd, ld, ed = fit(channels[axis, "d"])
-        rq, lq, eq = fit(channels[axis, "q"])
+        rd, ld = fit(channels[axis, "d"])
+        rq, lq = fit(channels[axis, "q"])
         r = (rd + rq) / 2
         if abs(rd-rq) > 0.05*r:
             raise ValueError("inconsistent d/q resistance")
+        ed = replay(channels[axis, "d"], r, ld)
+        eq = replay(channels[axis, "q"], r, lq)
         # Match the virtual PWM conversion in virtual_axes.c.
         scale = 32768 * 10 / (24 * (0.5 - 120/60400)) * 2 * math.pi * 350
         gains = [round(scale*x) for x in (ld, lq, r*DT)]
