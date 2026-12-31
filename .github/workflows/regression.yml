@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: OnigiriCore/Onigiri_PeripheralCore
-          ref: aefcaa85bf29618a72fd5c1da79b8bf71f367df1
+          ref: c4c1edf49dfa39b04ca729f3320455c233675d34
           path: third_party/PeripheralCore
           persist-credentials: false
       - name: Run public regression
