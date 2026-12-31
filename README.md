@@ -2,7 +2,20 @@
 
 # Shaftware
 
-**Software that moves hardware.**
+[![Public regression](https://github.com/OnigiriCore/Shaftware/actions/workflows/regression.yml/badge.svg?branch=main)](https://github.com/OnigiriCore/Shaftware/actions/workflows/regression.yml)
+
+**Two virtual axes. One dsPIC33AK.**
+
+[Host quick start](#start-without-a-board-or-ssc) · [40 kHz and motor identification](#rl40) · [100 kHz experiment](#100-khz-dual-axis-current-loop)
+
+| RL40 loop | Rate | Updates per simulated millisecond |
+|---|---:|---:|
+| Current | 40 kHz | 40 |
+| Speed | 10 kHz | 10 |
+| Position | 4 kHz | 4 |
+
+Fit R, Ld and Lq from CSV, generate Q15 gains and replay 125 µs commands on the host.
+These are scheduled rates. Hardware timing remains unmeasured.
 
 Build and test a two-axis CiA 402 application on dsPIC33AK512MPS512 and LAN9253.
 The current firmware runs the EtherCAT stack, fixed-point current control and
@@ -99,6 +112,8 @@ and any applicable product and conformance obligations are separate.
 Do not commit the stack, its CiA 402 sample, generated code, toolchains,
 device packs, firmware, EEPROM dumps or device-specific identity files.
 
+<a id="rl40"></a>
+
 ## 40 kHz native virtual axes and automatic motor identification
 
 Use a public checkout with its pinned PeripheralCore submodule, Python 3.10+
@@ -157,6 +172,8 @@ python3 tools/build_ak_ssc.py --ssc-root "$SSC_ROOT" --communication-bringup \
   --rl40 build/example.csv --vendor-id 0xffffffff --product-code 0xfffffffe \
   --revision 0xfffffffd --serial 0x10203040
 ```
+
+The RL40 Sync0 profile compiled and linked with external SSC V5.13 at both `-O1` and `-O3` (add `--lab-o3`). **Never flash the fixture image.**
 
 This opt-in profile uses no motorBench input. The external PI profiles
 are separate. Target scheduling margin, EtherCAT OP, HIL and physical
