@@ -159,7 +159,7 @@ def main():
              "-Wl,--stack=4096,--heap=0,--report-mem",
              *map(str, objects), "-o", str(elf)])
         if args.virtual_axes:
-            run([str(bin2hex), str(elf)])
+            run([str(bin2hex), f"-mdfp={pack}", str(elf)])
     if not elf.is_file() or not map_file.is_file():
         raise SystemExit("linker produced no ELF/map")
     nm = compiler.parent / ("xc-dsc-nm.exe" if compiler.suffix == ".exe" else "xc-dsc-nm")
