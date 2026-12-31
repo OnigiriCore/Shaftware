@@ -98,3 +98,55 @@ The [SSC agreement](https://www.beckhoff.com/media/downloads/slave-stack-code/et
 and any applicable product and conformance obligations are separate.
 Do not commit the stack, its CiA 402 sample, generated code, toolchains,
 device packs, firmware, EEPROM dumps or device-specific identity files.
+
+## 40 kHz native virtual axes and automatic motor identification
+
+Use a public checkout with its pinned PeripheralCore submodule, Python 3.10+
+and a C11 compiler. The following regression runs offline after checkout:
+
+```sh
+git submodule update --init --recursive
+python3 -m unittest discover -s tests/ssc -v
+python3 third_party/PeripheralCore/tools/mcu.py host
+```
+
+Generate a new synthetic acquisition once, then replay it as often as needed:
+
+```sh
+python3 tools/shaft_identify.py build/example.csv --demo --out build/fit
+python3 tools/shaft_identify.py build/example.csv --out build/fit
+```
+
+For your own CSV use the exact header `axis,dq,time_us,voltage_v,current_a`.
+Provide at least 128 rows per channel (axis 0 and 1, each d and q), time
+starting at zero with 25 us steps per channel. At locked rotor, sample
+current at the start of each held voltage interval. Vary excitation through
+the final quarter. The virtual profile assumes 10 A full scale and a 24 V
+bus. Keep captures and generated files outside version control.
+
+The tool fits a discrete RL model with an offset per channel, checks
+polarity, excitation, sample continuity, d/q resistance agreement and
+open-loop replay on the reserved quarter (10 mA peak limit). It writes
+R in ohms, Ld and Lq in henries and Q15 PI coefficients for a 350 Hz
+design to motors.json and shaft_rl.h. Use results only from a successful
+run. The tool neither excites hardware nor estimates mechanical parameters.
+
+The host test feeds the generated coefficients into the same virtual axis
+code and native FOC used by this profile. It exercises 800 paired PDOs at
+125 us, 40/10/4 kHz current/speed/position scheduling, timer wrap, timeout,
+rearm and paired fault handling with test object storage. This checks
+logical time only. No SSC, network traffic or measured timing is simulated.
+
+Optional compile/link only with separately supplied SSC, XC-DSC 4.00
+and MP DFP 1.6.273, using the offline fixture identity only:
+
+```sh
+python3 tools/build_ak_ssc.py --ssc-root "$SSC_ROOT" --communication-bringup \
+  --virtual-axes --timer-irq --rate-khz 40 --spi-mhz 24 --sync0 \
+  --rl40 build/example.csv --vendor-id 0xffffffff --product-code 0xfffffffe \
+  --revision 0xfffffffd --serial 0x10203040
+```
+
+This opt-in profile uses no motorBench input. The external PI profiles
+are separate. Target scheduling margin, EtherCAT OP, HIL and physical
+motor operation are unverified. Keep the power stage disconnected.

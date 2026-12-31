@@ -1,11 +1,21 @@
 /* Fixed two-axis lab profile. External SSC owns ESM, FSA and CoE.
  * No output hardware is linked. Default is one numerical step per consumed SM2 update. */
 #include "mcu_hal/foc.h"
+#ifdef SHAFT_TEST_OBJECTS
+#include "test_objects.h"
+#else
 #include "ecatslv.h"
 #include "ecatappl.h"
 #include "applInterface.h"
 #include "cia402appl.h"
 #include "coeappl.h"
+#endif
+#ifdef SHAFT_RL40
+#if !defined(SHAFT_IRQ) || !defined(SHAFT_MULTIRATE) || SHAFT_KHZ != 40 || defined(SHAFT_CURRENT_BACKEND)
+#error "Identified gains require the native 40 kHz timer"
+#endif
+#include "shaft_rl.h"
+#endif
 #include <limits.h>
 
 extern TCiA402Axis LocalAxes[MAX_AXES];
@@ -167,7 +177,11 @@ UINT16 lab_axes_init(void)
         if (COE_AddObjectToDic(&torque_od[i]) ||
             mcu_hal_foc_init(&axes[i].foc, 60400, 80, 98304, 32768) != MCU_HAL_OK)
             return 1;
-#ifdef SHAFT_CURRENT_BACKEND
+#ifdef SHAFT_RL40
+        axes[i].foc.pi_d.kp_q15 = shaft_rl[i][0];
+        axes[i].foc.pi_q.kp_q15 = shaft_rl[i][1];
+        axes[i].foc.pi_d.ki_q15 = axes[i].foc.pi_q.ki_q15 = shaft_rl[i][2];
+#elif defined(SHAFT_CURRENT_BACKEND)
         extern void shaft_axis_gains(mcu_hal_foc_t *, unsigned);
         shaft_axis_gains(&axes[i].foc,i);
 #endif
