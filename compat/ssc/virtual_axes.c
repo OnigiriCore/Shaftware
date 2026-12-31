@@ -1,18 +1,43 @@
 /* Fixed two-axis lab profile. External SSC owns ESM, FSA and CoE.
  * No output hardware is linked. Default is one numerical step per consumed SM2 update. */
 #include "mcu_hal/foc.h"
+#ifdef SHAFT_COMPUTE_ONLY
+#if !defined(SHAFT_RL40) || defined(SHAFT_TEST_OBJECTS) || defined(MCU_HAL_SSC_COMM_BRINGUP)
+#error "Compute probe requires RL40 and excludes the communications layer"
+#endif
+typedef struct {
+    int32_t objPositionActualValue, objVelocityActualValue;
+    int16_t objTorqueActualValue;
+    uint16_t objErrorCode;
+} axis_feedback_t;
+#else
+#ifdef SHAFT_TEST_OBJECTS
+#include "test_objects.h"
+#else
 #include "ecatslv.h"
 #include "ecatappl.h"
 #include "applInterface.h"
 #include "cia402appl.h"
 #include "coeappl.h"
+#endif
+typedef CiA402Objects axis_feedback_t;
+#endif
+#ifdef SHAFT_RL40
+#if !defined(SHAFT_IRQ) || !defined(SHAFT_MULTIRATE) || SHAFT_KHZ != 40 || defined(SHAFT_CURRENT_BACKEND)
+#error "Identified gains require the native 40 kHz timer"
+#endif
+#include "shaft_rl.h"
+#endif
 #include <limits.h>
 
+#ifndef SHAFT_COMPUTE_ONLY
+static bool fresh;
 extern TCiA402Axis LocalAxes[MAX_AXES];
 extern UINT16 sample_GenerateMapping(UINT16 *, UINT16 *);
 extern void sample_Application(void);
 _Static_assert(MAX_AXES == 2 && MAX_PD_INPUT_SIZE == 26 && MAX_PD_OUTPUT_SIZE == 26,
                "fixed profile requires two 13-byte PDOs per direction");
+#endif
 
 typedef struct {
     mcu_hal_foc_t foc;
@@ -21,18 +46,28 @@ typedef struct {
     int8_t mode;
 } lab_axis;
 static lab_axis axes[2];
-static bool fresh;
+#ifdef SHAFT_RL40
+static void set_rl40_gains(unsigned i)
+{
+    axes[i].foc.pi_d.kp_q15 = shaft_rl[i][0];
+    axes[i].foc.pi_q.kp_q15 = shaft_rl[i][1];
+    axes[i].foc.pi_d.ki_q15 = axes[i].foc.pi_q.ki_q15 = shaft_rl[i][2];
+}
+#endif
 #ifdef SHAFT_MULTIRATE
 /* Default virtual grid or optional timer interrupt. No physical PWM. */
 #ifdef SHAFT_IRQ
 /* CCT1 never writes motion state while disarmed. Foreground changes the
  * gate only with CCT1 masked. The lock helpers include compiler barriers. */
 static volatile bool armed, expired;
+#ifndef SHAFT_COMPUTE_ONLY
+static uint32_t received;
 extern void shaft_lock(void);
 extern void shaft_unlock(void);
 extern uint32_t shaft_raw(void);
-static uint32_t stamp, lifetime, received;
-static CiA402Objects shadow[2];
+#endif
+static uint32_t stamp, lifetime;
+static axis_feedback_t shadow[2];
 #define FEEDBACK(i) shadow[i]
 #else
 static bool armed, expired;
@@ -64,11 +99,13 @@ uint32_t lab_steps[3];
 #define FEEDBACK(i) LocalAxes[i].Objects
 #define POS_SCALE 64000
 #endif
+#ifndef SHAFT_COMPUTE_ONLY
 static const TSDOINFOENTRYDESC torque_desc = {
     DEFTYPE_INTEGER16, 16, ACCESS_READWRITE | OBJACCESS_RXPDOMAPPING
 };
 static const UCHAR target_name[] = "Target torque\0\377";
 static TOBJECT torque_od[2];
+#endif
 
 static inline int32_t limited(int64_t x, int32_t limit)
 {
@@ -87,12 +124,13 @@ static inline int32_t clip32(int32_t x, int32_t lim)
 static void stop(unsigned i)
 {
     lab_axis *v = &axes[i];
-    CiA402Objects *o = &FEEDBACK(i);
+    axis_feedback_t *o = &FEEDBACK(i);
     v->ia = v->ib = v->speed = v->fraction = v->trim = v->residual = 0;
     o->objVelocityActualValue = o->objTorqueActualValue = 0;
     mcu_hal_foc_safe_stop(&v->foc, 0);
 }
 
+#ifndef SHAFT_COMPUTE_ONLY
 /* DC may stop calling APPL_Application altogether when Sync0 is lost. */
 void lab_axes_idle(void)
 {
@@ -167,7 +205,9 @@ UINT16 lab_axes_init(void)
         if (COE_AddObjectToDic(&torque_od[i]) ||
             mcu_hal_foc_init(&axes[i].foc, 60400, 80, 98304, 32768) != MCU_HAL_OK)
             return 1;
-#ifdef SHAFT_CURRENT_BACKEND
+#ifdef SHAFT_RL40
+        set_rl40_gains(i);
+#elif defined(SHAFT_CURRENT_BACKEND)
         extern void shaft_axis_gains(mcu_hal_foc_t *, unsigned);
         shaft_axis_gains(&axes[i].foc,i);
 #endif
@@ -220,6 +260,8 @@ void APPL_InputMapping(UINT16 *data)
     }
 }
 
+#endif
+
 /* Ties toward positive infinity give a unique residual in [-d/2, d/2).
  * Rounding both ties away from zero can toggle a stationary position. */
 static inline int32_t round_div(int32_t n, int32_t d)
@@ -242,7 +284,7 @@ static void advance(unsigned i)
 #endif
 {
     lab_axis *v = &axes[i];
-    CiA402Objects *o = &FEEDBACK(i);
+    axis_feedback_t *o = &FEEDBACK(i);
 #ifdef SHAFT_MULTIRATE
 #ifdef SHAFT_IRQ
     if (position_due) {
@@ -399,7 +441,7 @@ static inline int32_t project_axis(int32_t component, int32_t dot, uint32_t d)
 
 static void contour(void)
 {
-    CiA402Objects *x = &FEEDBACK(0), *y = &FEEDBACK(1);
+    axis_feedback_t *x = &FEEDBACK(0), *y = &FEEDBACK(1);
     int32_t a = pos_cmd[0], b = pos_cmd[1];
     correction[0] = correction[1] = 0;
 #ifdef SHAFT_HOST_AB
@@ -459,6 +501,7 @@ void shaft_tick(uint32_t raw, bool fault)
     if (++phase == SHAFT_KHZ) phase = 0;
 }
 
+#ifndef SHAFT_COMPUTE_ONLY
 static void snapshot(void)
 {
     for (unsigned i=0;i<2;++i) {
@@ -516,6 +559,15 @@ static void publish_pair(void)
     age_limit = (36u*ns+999u)/1000u;
 #endif
     shaft_lock();
+#ifdef SHAFT_RL40
+    /* Catch a gap even when the next PDO arrives just before the ISR.
+     * Disarm under the timer lock. Stop both loads outside it below. */
+    if (armed && fresh && received - stamp >= lifetime) {
+        ++shaft_expirations;
+        expired = true;
+        armed = false;
+    }
+#endif
     if (fresh && disabled) expired = false;
     if (shadow[0].objErrorCode || shadow[1].objErrorCode) ready = false;
     if (changed) {
@@ -552,6 +604,7 @@ static void publish_pair(void)
     snapshot();
     shaft_unlock();
 }
+#endif
 #else
 void lab_schedule(uint32_t now, uint32_t per_ms)
 {
@@ -594,6 +647,7 @@ void lab_schedule(uint32_t now, uint32_t per_ms)
 #endif
 #endif
 
+#ifndef SHAFT_COMPUTE_ONLY
 void APPL_Application(void)
 {
     /* Retain sample transition handling, suppress its competing DC motion
@@ -653,3 +707,4 @@ void APPL_Application(void)
     fresh = false;
 #endif
 }
+#endif

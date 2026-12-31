@@ -42,11 +42,15 @@ def main():
     parser.add_argument("--motorbench", type=Path, help="external motorBench 2.50 input tree")
     parser.add_argument("--ak-pi", type=Path, help="external 2.56.0 AK reference")
     parser.add_argument("--lab-o3", action="store_true")
+    parser.add_argument("--rl40", type=Path, help="native virtual PI from locked-rotor CSV")
     args = parser.parse_args()
+    if args.rl40 and (not args.timer_irq or args.rate_khz != 40 or args.spi_mhz != 24
+                      or args.motorbench or args.ak_pi):
+        parser.error("--rl40 requires --timer-irq --rate-khz 40 --spi-mhz 24 and no external PI")
     if args.timer_irq:
-        if not (args.motorbench and args.ak_pi and args.rate_khz and args.spi_mhz==24):
+        if not args.rl40 and not (args.motorbench and args.ak_pi and args.rate_khz and args.spi_mhz==24):
             parser.error("timer profile requires --motorbench --ak-pi --rate-khz and --spi-mhz 24")
-        if args.ak_pi.resolve().is_relative_to(ROOT):
+        if args.ak_pi and args.ak_pi.resolve().is_relative_to(ROOT):
             parser.error("supply the AK reference outside the checkout")
         from twincat_lab import FIXTURE
         if (args.vendor_id,args.product_code,args.revision,args.serial) != FIXTURE:
@@ -80,7 +84,10 @@ def main():
     out = ROOT / "build" / lab_folder(args.device, args.sync0, args.spi_mhz)
     if args.timer_irq:
         opt = "-O3" if args.lab_o3 else ""
-        out = out.with_name(out.name+opt+f"-multirate-r8-{args.rate_khz}k-dma-direct-tuned-akpi-irq")
+        if args.rl40:
+            out = out.with_name(out.name+opt+"-rl40-irq")
+        else:
+            out = out.with_name(out.name+opt+f"-multirate-r8-{args.rate_khz}k-dma-direct-tuned-akpi-irq")
     out.mkdir(parents=True, exist_ok=True)
     stem = "lab"
     elf, map_file, evidence = (out / (stem + ".elf"), out / (stem + ".map"),
@@ -108,14 +115,19 @@ def main():
     if args.sync0:
         common.append("-DMCU_HAL_LAB_SYNC0=1")
     if args.timer_irq:
-        from shaft_motor import prepare_timer
-        from shaft_ak_pi import pi_inputs, verify_dsp
-        prepare_timer(args.motorbench,out,HAL)
-        pi_file, pi_flags, pi_headers = pi_inputs(args.ak_pi)
-        common.extend(["-DSHAFT_IRQ=1","-DSHAFT_MULTIRATE=1",f"-DSHAFT_KHZ={args.rate_khz}",
-                       "-DSHAFT_DMA=1","-DSHAFT_DIRECT=1","-DSHAFT_TUNED_CSP=1",
-                       "-DSHAFT_CURRENT_BACKEND=1","-DSHAFT_WAVE4=1","-DSHAFT_AK_PI=1","-I"+str(out)])
-        sources.extend([ROOT/"experiments/shaft/r9_current.c",pi_file])
+        common.extend(["-DSHAFT_IRQ=1", "-DSHAFT_MULTIRATE=1", f"-DSHAFT_KHZ={args.rate_khz}",
+                       "-DSHAFT_DMA=1", "-DSHAFT_DIRECT=1", "-DSHAFT_TUNED_CSP=1", "-I"+str(out)])
+        if args.rl40:
+            from shaft_identify import prepare
+            prepare(args.rl40, out)
+            common.append("-DSHAFT_RL40=1")
+        else:
+            from shaft_motor import prepare_timer
+            from shaft_ak_pi import pi_inputs, verify_dsp
+            prepare_timer(args.motorbench,out,HAL)
+            pi_file, pi_flags, pi_headers = pi_inputs(args.ak_pi)
+            common.extend(["-DSHAFT_CURRENT_BACKEND=1", "-DSHAFT_WAVE4=1", "-DSHAFT_AK_PI=1"])
+            sources.extend([ROOT/"experiments/shaft/r9_current.c",pi_file])
     commands, objects = [], []
     with (out / "compile-link.log").open("w") as log:
         log.write(version)
@@ -178,7 +190,10 @@ def main():
         if any(s in symbols for s in ("mcu_hal_foc_hw_", "ak_foc_platform_", "mcu_hal_adc_open")):
             raise SystemExit("unexpected physical control backend in lab link")
         local_headers += [target / "ssc_lab_pins.h", target / "ssc_lab_io.h"]
-        if args.timer_irq:
+        if args.rl40:
+            local_headers.extend([target/"ssc_lab_irq.h", target/"ssc_lab_dma.h",
+                                  ROOT/"tools/shaft_identify.py", out/"motors.json", out/"shaft_rl.h"])
+        elif args.timer_irq:
             for name in ("MCAF_ControllerPIUpdate","shaft_pair_current","shaft_axis_gains"):
                 if not any(line.split()[-1].lstrip("_")==name for line in symbols.splitlines() if line.strip()):
                     raise ValueError("missing timer PI entry " + name)
@@ -202,7 +217,7 @@ def main():
               "TwinCAT": "NOT_RUN", "HIL": "NOT_RUN", "power_stage": "NEVER_ENABLED"}
     if args.virtual_axes:
         result.update(timer_irq=args.timer_irq, rate_khz=args.rate_khz, tuned_csp=args.timer_irq,
-                      direct_pdi=args.timer_irq, multirate=args.timer_irq, motorbench=args.timer_irq)
+                      direct_pdi=args.timer_irq, multirate=args.timer_irq, motorbench=bool(args.motorbench), rl40=bool(args.rl40))
         result["requested_optimization"] = "O3" if args.lab_o3 else "O1"
         result["spi_mhz"] = args.spi_mhz
         if args.timer_irq:
