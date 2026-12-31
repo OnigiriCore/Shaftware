@@ -37,6 +37,20 @@ class Native40(unittest.TestCase):
                            check=True, cwd=ROOT)
             subprocess.run([str(exe)], check=True, timeout=10)
 
+    def test_transport_free_compute(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td)
+            subprocess.run([sys.executable, "tools/shaft_identify.py", str(path/"samples.csv"),
+                            "--demo", "--out", td], cwd=ROOT, check=True, capture_output=True)
+            for opt in ("-O1", "-O3"):
+                exe = path/("compute"+opt)
+                subprocess.run([os.environ.get("CC", "cc"), "-std=c11", opt, "-Wall", "-Wextra",
+                                "-Werror", "-Ithird_party/PeripheralCore/include", "-Icompat/ssc",
+                                "-I"+td, "tests/ssc/rl40_compute.c",
+                                "third_party/PeripheralCore/src/core/foc_core.c", "-o", str(exe)],
+                               check=True, cwd=ROOT)
+                subprocess.run([str(exe)], check=True, timeout=10)
+
     def test_reject_bad_capture(self):
         rows = list(demo())
         for index, field, value in [(8, 2, 225), (40, 3, "nan"), (60, 4, 10),

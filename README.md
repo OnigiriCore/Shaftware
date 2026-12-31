@@ -141,7 +141,14 @@ of three Sync0 periods or more latches expiry even if the next command
 arrives between timer ticks. Disable both axes before rearming. This checks
 logical time only. No SSC, network traffic or measured timing is simulated.
 
-Optional compile/link only with separately supplied SSC, XC-DSC 4.00
+For an optional stack-free target check, set XCDSC_ROOT to the XC-DSC 4.00
+installation and DSPIC33AK_MP_DFP_ROOT to the MP DFP 1.6.273 pack root.
+Run `python3 tools/check_rl40_target.py`. The O1 and O3 probes link the
+two-axis scheduler and native FOC for dsPIC33AK512MPS512. Real device
+timer, SPI/DMA and direct PDI units are compiled separately. No objects
+from the host SSC test double are used. This is a build check only.
+
+Optional full compile/link with separately supplied SSC, XC-DSC 4.00
 and MP DFP 1.6.273, using the offline fixture identity only:
 
 ```sh
