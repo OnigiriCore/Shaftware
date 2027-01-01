@@ -4,9 +4,9 @@
 
 [![Public regression](https://github.com/OnigiriCore/Shaftware/actions/workflows/regression.yml/badge.svg?branch=main)](https://github.com/OnigiriCore/Shaftware/actions/workflows/regression.yml)
 
-**Two virtual axes. One dsPIC33AK.**
+**Run two virtual motor axes on one dsPIC33AK.**
 
-[Host quick start](#start-without-a-board-or-ssc) · [40 kHz and motor identification](#rl40) · [100 kHz experiment](#100-khz-dual-axis-current-loop)
+[日本語](README.ja.md) · [Host quick start](#start-without-a-board-or-ssc) · [40 kHz and motor identification](#rl40) · [100 kHz experiment](#100-khz-dual-axis-current-loop)
 
 | RL40 loop | Rate | Updates per simulated millisecond |
 |---|---:|---:|
@@ -31,6 +31,17 @@ Keep the inverter and motor disconnected.
 | Plant | Q15 current loop, three-phase RL model and viscous inertia. One virtual ms per accepted SM2 update |
 | SPI1 | Mode 0, 2 MHz by default, optional 8 / 12 / 16 / 24 MHz profiles |
 | Validation | Host models and exact-device XC-DSC builds. Board timing, TwinCAT OP and conformance pending |
+
+## Two-axis code size
+
+The stack-free RL40 scheduler and FOC were linked for dsPIC33AK512MPS512 with XC-DSC 4.00 and MP DFP 1.6.273. Only the PeripheralCore revision changed.
+
+| Optimization | Previous `c4c1edf4` | Current pin | Change |
+|---|---:|---:|---:|
+| `-O1` | 7,556 B | 7,544 B | −12 B |
+| `-O3` | 9,788 B | 9,816 B | +28 B |
+
+These are allocated executable sections in the compute ELF. The timer, SPI/DMA and PDI sources compile separately. Run [the target check](tools/check_rl40_target.py) with the [RL40 setup](#rl40). Measure timing on hardware before choosing an optimization level.
 
 ## 100 kHz dual-axis current loop
 
